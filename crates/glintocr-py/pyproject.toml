@@ -1,0 +1,18 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "glintocr"
+version = "0.1.0"
+description = "Ultra-fast Rust OCR engine for PP-OCRv6 & PP-OCRv5 (drop-in replacement for OnnxOCR)"
+requires-python = ">=3.8"
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: Implementation :: CPython",
+]
+
+[tool.maturin]
+module-name = "glintocr"
+features = ["pyo3/extension-module"]
+include = ["glintocr.pyi"]

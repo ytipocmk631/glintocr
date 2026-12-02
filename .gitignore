@@ -1,0 +1,37 @@
+# Rust build artifacts
+/target/
+
+# Python virtualenvs, bytecode, and compiled extensions
+/.venv/
+**/__pycache__/
+*.pyc
+*.pyd
+*.so
+*.dll
+*.dylib
+*.whl
+/dist/
+/build/
+*.egg-info/
+
+# Local model caches, custom configs, and temporary downloads
+/.glintocr_cache/
+/models/
+/models_cache/
+/models.toml
+*.onnx
+*.part
+
+# Local benchmark outputs and scratch visualizations
+/result_img/
+/vis*.jpg
+/vis*.png
+/out*.jpg
+/out*.png
+/benchmarks/*.json
+
+# OS / Editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

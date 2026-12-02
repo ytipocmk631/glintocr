@@ -1,0 +1,20 @@
+# Copy to `models.toml` (current directory or cache dir) or pass `--models-config models.toml`.
+# Then switch models seamlessly with `--preset <name>`, e.g. `glintocr ocr image.jpg --preset my-finetuned`.
+
+[models.my-finetuned]
+det = "./models/my_det.onnx"
+rec = "./models/my_rec.onnx"
+# Optional: omit `dict` if the ONNX file embeds RapidOCR `character` metadata.
+dict = "./models/my_dict.txt"
+# Optional: custom orientation classifier (input shape 48x192 or 80x160 is auto-detected).
+# cls = "./models/my_cls.onnx"
+# Optional: override normalization or DBNet unclip ratio (e.g., PaddleOCR ImageNet defaults).
+# det_mean = [0.485, 0.456, 0.406]
+# det_std = [0.229, 0.224, 0.225]
+# unclip_ratio = 1.5
+
+[models.ppocrv5-korean]
+det = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.onnx"
+rec = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/korean_PP-OCRv5_rec_mobile.onnx"
+det_sha256 = "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae"
+rec_sha256 = "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b"

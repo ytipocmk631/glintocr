@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>GlintOCR Playground</title>
+<style>
+  :root { --bg: #0f1117; --card: #181b24; --border: #2a2f3d; --text: #e8ecf4; --muted: #8b95a7; --accent: #f97316; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 16px 24px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+  header h1 { margin: 0; font-size: 18px; }
+  header span { color: var(--accent); font-weight: 700; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 20px 24px; max-width: 1440px; margin: 0 auto; }
+  .panel { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+  .drop { display: block; border: 2px dashed var(--border); border-radius: 10px; padding: 28px; text-align: center; cursor: pointer; }
+  .drop:hover { border-color: var(--accent); }
+  canvas { max-width: 100%; margin-top: 14px; border-radius: 8px; background: #0a0c10; }
+  .stats { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; font-size: 13px; color: var(--muted); }
+  .pill { background: #10131c; border: 1px solid var(--border); padding: 4px 10px; border-radius: 999px; }
+  .pill b { color: var(--text); }
+  pre { background: #10131c; border: 1px solid var(--border); border-radius: 8px; padding: 12px; overflow: auto; max-height: 520px; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>GlintOCR</span> — Rust + PP-OCRv6 / v5</h1>
+  <div id="health" style="font-size:13px;color:var(--muted)">Loading...</div>
+</header>
+<main>
+  <div class="panel">
+    <label class="drop" id="dropzone">
+      <input type="file" id="fileInput" accept="image/*" hidden />
+      <div>点击选择图片或拖拽到此处（支持 Ctrl+V 粘贴截图）</div>
+    </label>
+    <canvas id="canvas"></canvas>
+  </div>
+  <div class="panel">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <div class="stats" id="stats" style="margin:0"></div>
+      <select id="modeSelect" style="background:#10131c;color:var(--text);border:1px solid var(--border);border-radius:8px;padding:4px 8px;font-size:12px">
+        <option value="raw">Mode: raw</option>
+        <option value="line">Mode: line</option>
+        <option value="para" selected>Mode: para</option>
+        <option value="layout">Mode: layout</option>
+      </select>
+    </div>
+    <pre id="output">等待上传图片...</pre>
+  </div>
+</main>
+<script>
+fetch('/health').then(r => r.json()).then(h => {
+  document.getElementById('health').textContent = `Preset: ${h.preset} · Workers: ${h.workers} · Vocab: ${h.vocab_size}`;
+});
+const input = document.getElementById('fileInput');
+const drop = document.getElementById('dropzone');
+const modeSel = document.getElementById('modeSelect');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let lastFile = null;
+
+async function runOcr(file) {
+  lastFile = file;
+  const fd = new FormData();
+  fd.append('image', file);
+  document.getElementById('output').textContent = '识别中...';
+  const img = await createImageBitmap(file);
+  canvas.width = img.width; canvas.height = img.height;
+  ctx.drawImage(img, 0, 0);
+
+  const resp = await fetch(`/ocr?mode=${encodeURIComponent(modeSel.value)}`, { method: 'POST', body: fd });
+  const data = await resp.json();
+  if (!resp.ok) { document.getElementById('output').textContent = JSON.stringify(data, null, 2); return; }
+
+  ctx.strokeStyle = '#22c55e';
+  ctx.lineWidth = Math.max(2, Math.round(img.width / 400));
+  for (const item of data.results) {
+    const p = item.text_box_position;
+    ctx.beginPath();
+    ctx.moveTo(p[0][0], p[0][1]);
+    for (let i = 1; i < 4; i++) ctx.lineTo(p[i][0], p[i][1]);
+    ctx.closePath();
+    ctx.stroke();
+  }
+  const t = data.timings;
+  document.getElementById('stats').innerHTML = [
+    `总耗时: <b>${t.total_ms.toFixed(1)} ms</b>`,
+    `检测: <b>${t.det_infer_ms.toFixed(1)} ms</b>`,
+    `识别: <b>${t.rec_infer_ms.toFixed(1)} ms</b>`,
+    `文本行: <b>${data.results.length}</b>`
+  ].map(s => `<div class="pill">${s}</div>`).join('');
+  document.getElementById('output').textContent = data.full_text;
+}
+modeSel.onchange = () => lastFile && runOcr(lastFile);
+input.onchange = e => e.target.files[0] && runOcr(e.target.files[0]);
+drop.ondragover = e => e.preventDefault();
+drop.ondrop = e => { e.preventDefault(); e.dataTransfer.files[0] && runOcr(e.dataTransfer.files[0]); };
+window.addEventListener('paste', e => {
+  const f = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'))?.getAsFile();
+  if (f) runOcr(f);
+});
+</script>
+</body>
+</html>

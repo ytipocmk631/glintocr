@@ -1,0 +1,25 @@
+[package]
+name = "glintocr-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "High-performance PyO3 Python bindings for GlintOCR (drop-in replacement for OnnxOCR)"
+
+[lib]
+name = "glintocr"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+directml = ["glintocr-core/directml"]
+cuda = ["glintocr-core/cuda"]
+openvino = ["glintocr-core/openvino"]
+coreml = ["glintocr-core/coreml"]
+tensorrt = ["glintocr-core/tensorrt"]
+
+[dependencies]
+glintocr-core = { path = "../glintocr-core" }
+image.workspace = true
+pyo3.workspace = true
+rayon.workspace = true
+serde_json.workspace = true
