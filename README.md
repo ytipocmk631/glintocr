@@ -35,10 +35,10 @@
 ### 1. 安装 CLI
 ```bash
 # 方式 A（默认）：静态单文件内置 CPU 版 ONNX Runtime，装好即可直接运行 `glintocr`
-cargo install --path crates/glintocr-cli
+cargo install --git https://github.com/ytipocmk631/glintocr glintocr-cli
 
 # 方式 B：动态加载版（约 5 MB，运行时免重编译切换 CUDA / TensorRT / DirectML / OpenVINO）
-cargo install --path crates/glintocr-cli --no-default-features --features load-dynamic
+cargo install --git https://github.com/ytipocmk631/glintocr --no-default-features --features load-dynamic glintocr-cli
 ```
 
 ### 2. 命令行识别（首次运行自动下载并 SHA256 校验模型）
@@ -86,9 +86,9 @@ glintocr bench image.jpg --preset ppocrv6-small --runs 20
 
 ### 5. Python 绑定（PyO3，免重编译切换 CUDA/GPU）
 ```bash
-pip install maturin
-maturin develop --release -m crates/glintocr-py/Cargo.toml
-# 默认复用环境里的 onnxruntime；想切 CUDA 只需 `pip install onnxruntime-gpu`，无需重编译 Rust
+# 直接通过 pip 安装（需 Rust 工具链，默认自动复用环境里的 onnxruntime）
+pip install "git+https://github.com/ytipocmk631/glintocr.git#subdirectory=crates/glintocr-py"
+# 想切 CUDA 只需 `pip install onnxruntime-gpu`，无需重编译 Rust
 ```
 ```python
 from pathlib import Path
