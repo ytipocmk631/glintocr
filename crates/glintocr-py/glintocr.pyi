@@ -164,6 +164,7 @@ def read(
     mode: LayoutMode = "para",
     use_cls: bool = False,
     bgr: bool = True,
+    provider: Provider = "cpu",
 ) -> OcrResult:
     """One-liner OCR returning structured ``OcrResult`` (reuses a cached engine)."""
     ...
@@ -174,6 +175,7 @@ def read_text(
     mode: LayoutMode = "para",
     use_cls: bool = False,
     bgr: bool = True,
+    provider: Provider = "cpu",
 ) -> str:
     """One-liner text extraction returning formatted plain text."""
     ...

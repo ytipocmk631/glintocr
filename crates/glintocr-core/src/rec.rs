@@ -1,4 +1,4 @@
-use crate::config::{RecConfig, RuntimeConfig};
+use crate::config::{ExecutionProvider, RecConfig, RuntimeConfig};
 use crate::error::{OcrError, Result};
 use crate::image_ops::{resize_rgb_fast, write_bgr_chw_normalized};
 use crate::session::{build_session, detect_input_hw, read_embedded_characters};
@@ -11,6 +11,8 @@ use std::path::Path;
 use std::time::Instant;
 use tracing::info;
 
+const GPU_DEFAULT_BATCH_SIZE: usize = 16;
+
 pub struct RecOutput {
     pub texts: Vec<(String, f32)>,
     pub preprocess_ms: f64,
@@ -21,6 +23,8 @@ pub struct RecOutput {
 pub struct TextRecognizer {
     session: Session,
     cfg: RecConfig,
+    /// Fixed-shape batching + width bucketing avoids cuDNN's 1-slot shape-cache thrashing on GPU.
+    gpu_mode: bool,
     /// CTC vocabulary: index 0 = "blank", 1..=N = model chars, N+1 = " ".
     vocab: Vec<String>,
 }
@@ -36,6 +40,16 @@ impl TextRecognizer {
                 cfg.img_height
             );
             cfg.img_height = h;
+        }
+        let gpu_mode = matches!(
+            runtime.provider,
+            ExecutionProvider::Cuda
+                | ExecutionProvider::TensorRt
+                | ExecutionProvider::DirectMl
+                | ExecutionProvider::Auto
+        );
+        if gpu_mode && cfg.batch_size == RecConfig::default().batch_size {
+            cfg.batch_size = GPU_DEFAULT_BATCH_SIZE;
         }
         let raw_chars = if let Some(dict_path) = &cfg.dict_path {
             load_dictionary_file(dict_path)?
@@ -53,6 +67,7 @@ impl TextRecognizer {
         Ok(Self {
             session,
             cfg,
+            gpu_mode,
             vocab,
         })
     }
@@ -93,12 +108,19 @@ impl TextRecognizer {
                 .iter()
                 .map(|&i| aspect_ratio(&crops[i]))
                 .fold(base_wh_ratio, f32::max);
-            let target_w = ((img_h as f32 * max_wh_ratio) as u32).max(1);
+            let raw_w = ((img_h as f32 * max_wh_ratio) as u32).max(1);
+            let target_w = if self.gpu_mode {
+                let bucket = self.cfg.img_width.max(320);
+                raw_w.div_ceil(bucket) * bucket
+            } else {
+                raw_w
+            };
+            let infer_bs = if self.gpu_mode { batch_size } else { bs };
             let w_usize = target_w as usize;
             let single_elems = 3 * h_usize * w_usize;
 
-            let mut batch_buf = vec![0.0f32; bs * single_elems];
-            batch_buf
+            let mut batch_buf = vec![0.0f32; infer_bs * single_elems];
+            batch_buf[..bs * single_elems]
                 .par_chunks_mut(single_elems)
                 .zip(batch_indices.par_iter())
                 .try_for_each(|(dst, &idx)| preprocess_crop(&crops[idx], img_h, target_w, dst))?;
@@ -106,7 +128,7 @@ impl TextRecognizer {
 
             // 2. ONNX Runtime batched inference
             let t1 = Instant::now();
-            let input = Tensor::from_array(([bs, 3, h_usize, w_usize], batch_buf))?;
+            let input = Tensor::from_array(([infer_bs, 3, h_usize, w_usize], batch_buf))?;
             let outputs = self.session.run(ort::inputs![input])?;
             let (out_shape, out_data) = outputs[0].try_extract_tensor::<f32>()?;
             infer_ms += t1.elapsed().as_secs_f64() * 1000.0;

@@ -534,11 +534,12 @@ impl PyOCR {
         dict_path: Option<PathBuf>,
         use_hf: bool,
     ) -> PyResult<Self> {
-        let resolved_ort_lib = ort_lib.or_else(|| detect_python_ort_dylib(py));
+        let provider_enum: ExecutionProvider = provider.parse().map_err(PyValueError::new_err)?;
+        let resolved_ort_lib = ort_lib.or_else(|| detect_python_ort_dylib(py, provider_enum));
         let cfg = build_ocr_config(
             preset,
             use_cls,
-            provider,
+            provider_enum,
             threads,
             enable_cpu_mem_arena,
             resolved_ort_lib,
@@ -650,15 +651,25 @@ impl PyOCR {
 }
 
 // ---------------------------------------------------------------------------
-// Module-level one-liners with cached default engine per (preset, use_cls)
+// Module-level one-liners with cached default engine per (preset, use_cls, provider)
 // ---------------------------------------------------------------------------
 
-type CacheKey = (String, bool);
+type CacheKey = (String, bool, String);
 static ENGINE_CACHE: OnceLock<Mutex<HashMap<CacheKey, Arc<EnginePool>>>> = OnceLock::new();
 
-fn cached_pool(py: Python<'_>, preset: &str, use_cls: bool) -> PyResult<Arc<EnginePool>> {
+fn cached_pool(
+    py: Python<'_>,
+    preset: &str,
+    use_cls: bool,
+    provider: &str,
+) -> PyResult<Arc<EnginePool>> {
+    let provider_enum: ExecutionProvider = provider.parse().map_err(PyValueError::new_err)?;
     let map_lock = ENGINE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (preset.to_string(), use_cls);
+    let key = (
+        preset.to_string(),
+        use_cls,
+        provider.trim().to_ascii_lowercase(),
+    );
 
     if let Some(existing) = map_lock
         .lock()
@@ -669,18 +680,30 @@ fn cached_pool(py: Python<'_>, preset: &str, use_cls: bool) -> PyResult<Arc<Engi
         return Ok(existing);
     }
 
-    let ort_lib = detect_python_ort_dylib(py);
+    let ort_lib = detect_python_ort_dylib(py, provider_enum);
     let cfg = build_ocr_config(
-        preset, use_cls, "cpu", None, false, ort_lib, None, None, None, None, None, None, false,
+        preset,
+        use_cls,
+        provider_enum,
+        None,
+        false,
+        ort_lib,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
     )?;
     let pool = Arc::new(EnginePool::new(cfg, 1)?);
     let mut guard = map_lock.lock().unwrap_or_else(|e| e.into_inner());
     Ok(Arc::clone(guard.entry(key).or_insert(pool)))
 }
 
-/// One-liner OCR returning structured `OcrResult` (reuses a cached engine for `(preset, use_cls)`).
+/// One-liner OCR returning structured `OcrResult` (reuses a cached engine).
 #[pyfunction]
-#[pyo3(signature = (image, preset = "ppocrv6-small", mode = "para", use_cls = false, bgr = true))]
+#[pyo3(signature = (image, preset = "ppocrv6-small", mode = "para", use_cls = false, bgr = true, provider = "cpu"))]
 fn read(
     py: Python<'_>,
     image: &Bound<'_, PyAny>,
@@ -688,10 +711,11 @@ fn read(
     mode: &str,
     use_cls: bool,
     bgr: bool,
+    provider: &str,
 ) -> PyResult<PyOcrResult> {
     let default_mode = parse_mode(mode)?;
     let input = extract_image_input(py, image, bgr)?;
-    let pool = cached_pool(py, preset, use_cls)?;
+    let pool = cached_pool(py, preset, use_cls, provider)?;
     let inner = py.allow_threads(move || pool.run_input(input))?;
     Ok(PyOcrResult {
         inner,
@@ -701,7 +725,7 @@ fn read(
 
 /// One-liner text extraction returning formatted plain text directly.
 #[pyfunction]
-#[pyo3(signature = (image, preset = "ppocrv6-small", mode = "para", use_cls = false, bgr = true))]
+#[pyo3(signature = (image, preset = "ppocrv6-small", mode = "para", use_cls = false, bgr = true, provider = "cpu"))]
 fn read_text(
     py: Python<'_>,
     image: &Bound<'_, PyAny>,
@@ -709,8 +733,9 @@ fn read_text(
     mode: &str,
     use_cls: bool,
     bgr: bool,
+    provider: &str,
 ) -> PyResult<String> {
-    Ok(read(py, image, preset, mode, use_cls, bgr)?.text())
+    Ok(read(py, image, preset, mode, use_cls, bgr, provider)?.text())
 }
 
 // ---------------------------------------------------------------------------
@@ -718,55 +743,75 @@ fn read_text(
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "load-dynamic")]
-fn detect_python_ort_dylib(py: Python<'_>) -> Option<PathBuf> {
+fn detect_python_ort_dylib(py: Python<'_>, provider: ExecutionProvider) -> Option<PathBuf> {
+    static PYTHON_ORT_DYLIB: OnceLock<Option<PathBuf>> = OnceLock::new();
+    static CUDA_DLLS_PRELOADED: OnceLock<()> = OnceLock::new();
+
     if std::env::var_os("ORT_DYLIB_PATH").is_some_and(|v| !v.is_empty()) {
         return None;
     }
-    let ort_mod = py.import("onnxruntime").ok()?;
-    // Only preload CUDA/cuDNN DLLs when onnxruntime-gpu actually ships CUDA support.
-    let has_cuda_ep = ort_mod
-        .call_method0("get_available_providers")
-        .and_then(|v| v.extract::<Vec<String>>())
-        .is_ok_and(|eps| {
-            eps.iter()
-                .any(|p| p == "CUDAExecutionProvider" || p == "TensorrtExecutionProvider")
-        });
-    if has_cuda_ep && let Ok(preload) = ort_mod.getattr("preload_dlls") {
-        let _ = preload.call0();
-    }
-    let file_path: PathBuf = ort_mod.getattr("__file__").ok()?.extract().ok()?;
-    let capi_dir = file_path.parent()?.join("capi");
 
-    #[cfg(target_os = "windows")]
-    {
-        let dll = capi_dir.join("onnxruntime.dll");
-        if dll.exists() {
-            return Some(dll);
+    let ort_mod = py.import("onnxruntime").ok()?;
+    let file_path: PathBuf = ort_mod.getattr("__file__").ok()?.extract().ok()?;
+    let pkg_dir = file_path.parent()?;
+
+    // Preload pip-managed CUDA/cuDNN DLLs (nvidia-*-cu12 / torch) once when GPU is requested.
+    // System CUDA/cuDNN on PATH/LD_LIBRARY_PATH is loaded natively by ORT without preload_dlls().
+    if provider != ExecutionProvider::Cpu && CUDA_DLLS_PRELOADED.get().is_none() {
+        let has_cuda_ep = ort_mod
+            .call_method0("get_available_providers")
+            .and_then(|v| v.extract::<Vec<String>>())
+            .is_ok_and(|eps| {
+                eps.iter()
+                    .any(|p| p == "CUDAExecutionProvider" || p == "TensorrtExecutionProvider")
+            });
+        let has_pip_cuda_libs = pkg_dir
+            .parent()
+            .is_some_and(|site| site.join("nvidia").is_dir() || site.join("torch").is_dir());
+        if has_cuda_ep
+            && has_pip_cuda_libs
+            && let Ok(preload) = ort_mod.getattr("preload_dlls")
+        {
+            let _ = preload.call0();
         }
+        let _ = CUDA_DLLS_PRELOADED.set(());
     }
-    #[cfg(target_os = "macos")]
-    {
-        for entry in std::fs::read_dir(&capi_dir).ok()?.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("libonnxruntime") && name.ends_with(".dylib") {
-                return Some(entry.path());
+
+    PYTHON_ORT_DYLIB
+        .get_or_init(|| {
+            let capi_dir = pkg_dir.join("capi");
+            #[cfg(target_os = "windows")]
+            {
+                let dll = capi_dir.join("onnxruntime.dll");
+                if dll.exists() {
+                    return Some(dll);
+                }
             }
-        }
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        for entry in std::fs::read_dir(&capi_dir).ok()?.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("libonnxruntime.so") {
-                return Some(entry.path());
+            #[cfg(target_os = "macos")]
+            {
+                for entry in std::fs::read_dir(&capi_dir).ok()?.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with("libonnxruntime") && name.ends_with(".dylib") {
+                        return Some(entry.path());
+                    }
+                }
             }
-        }
-    }
-    None
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                for entry in std::fs::read_dir(&capi_dir).ok()?.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with("libonnxruntime.so") {
+                        return Some(entry.path());
+                    }
+                }
+            }
+            None
+        })
+        .clone()
 }
 
 #[cfg(not(feature = "load-dynamic"))]
-fn detect_python_ort_dylib(_py: Python<'_>) -> Option<PathBuf> {
+fn detect_python_ort_dylib(_py: Python<'_>, _provider: ExecutionProvider) -> Option<PathBuf> {
     None
 }
 
@@ -778,7 +823,7 @@ fn detect_python_ort_dylib(_py: Python<'_>) -> Option<PathBuf> {
 fn build_ocr_config(
     preset: &str,
     use_cls: bool,
-    provider: &str,
+    provider: ExecutionProvider,
     threads: Option<usize>,
     enable_cpu_mem_arena: bool,
     ort_lib: Option<PathBuf>,
@@ -790,7 +835,6 @@ fn build_ocr_config(
     dict_path: Option<PathBuf>,
     use_hf: bool,
 ) -> PyResult<OcrConfig> {
-    let provider: ExecutionProvider = provider.parse().map_err(PyValueError::new_err)?;
     let mut cfg = OcrConfig::default()
         .with_cls(use_cls || cls_model.is_some())
         .with_provider(provider)
