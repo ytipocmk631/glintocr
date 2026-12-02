@@ -17,15 +17,15 @@ POSTER_JA = SAMPLES / "poster_ja.jpg"
 def test_one_liners():
     txt = glintocr.read_text(SIGN_ZH, mode="raw")
     assert "华南农业大学东图" in txt
-    res = glintocr.ocr(SIGN_ZH, mode="para")
+    res = glintocr.read(SIGN_ZH, mode="para")
     assert len(res) == 2
     assert res.as_text("raw") == txt
     assert res.timings.total_ms > 0
-    print("[PASS] one-liners (read_text, ocr, cached engine)")
+    print("[PASS] one-liners (read_text, read, cached engine)")
 
 
 def test_all_input_types():
-    engine = glintocr.GlintOCR(preset="ppocrv6-small")
+    engine = glintocr.OCR(preset="ppocrv6-small")
     ref = engine(str(SIGN_ZH)).text
 
     # 1. pathlib.Path
@@ -76,7 +76,7 @@ def test_all_input_types():
 
 
 def test_instant_layout_reformat():
-    engine = glintocr.GlintOCR(preset="ppocrv6-small")
+    engine = glintocr.OCR(preset="ppocrv6-small")
     res = engine(POSTER_JA)
     raw = res.as_text("raw")
     line = res.as_text("line")
@@ -89,7 +89,7 @@ def test_instant_layout_reformat():
 
 
 def test_multi_worker_batch_and_threads():
-    engine = glintocr.GlintOCR(preset="ppocrv6-tiny", workers=2, threads=4)
+    engine = glintocr.OCR(preset="ppocrv6-tiny", workers=2, threads=4)
     assert engine.workers == 2
     assert engine.vocab_size > 3000
 

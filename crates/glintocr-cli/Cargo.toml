@@ -10,7 +10,9 @@ name = "glintocr"
 path = "src/main.rs"
 
 [features]
-default = []
+default = ["bundled"]
+bundled = ["glintocr-core/bundled"]
+load-dynamic = ["glintocr-core/load-dynamic"]
 directml = ["glintocr-core/directml"]
 cuda = ["glintocr-core/cuda"]
 openvino = ["glintocr-core/openvino"]
@@ -22,7 +24,7 @@ anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
 clap.workspace = true
-glintocr-core = { path = "../glintocr-core" }
+glintocr-core = { path = "../glintocr-core", default-features = false }
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true

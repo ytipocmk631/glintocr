@@ -102,8 +102,13 @@ class OcrResult:
     def __str__(self) -> str: ...
     def __repr__(self) -> str: ...
 
-class GlintOCR:
-    """Thread-safe, GIL-releasing Rust OCR engine with optional internal worker pool."""
+class OCR:
+    """Thread-safe, GIL-releasing Rust OCR engine with optional internal worker pool.
+
+    Loads ONNX Runtime dynamically from the installed ``onnxruntime`` or ``onnxruntime-gpu``
+    package (or ``ort_lib`` / ``ORT_DYLIB_PATH``), enabling CUDA/TensorRT/DirectML switching
+    without recompiling Rust.
+    """
 
     def __init__(
         self,
@@ -113,6 +118,7 @@ class GlintOCR:
         threads: int | None = None,
         workers: int = 1,
         enable_cpu_mem_arena: bool = False,
+        ort_lib: PathLike | None = None,
         cache_dir: PathLike | None = None,
         models_config: PathLike | None = None,
         det_model: PathLike | None = None,
@@ -152,7 +158,7 @@ class GlintOCR:
     def preset(self) -> str: ...
     def __repr__(self) -> str: ...
 
-def ocr(
+def read(
     image: ImageInput,
     preset: str = "ppocrv6-small",
     mode: LayoutMode = "para",

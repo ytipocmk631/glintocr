@@ -48,6 +48,10 @@ struct EngineArgs {
     #[arg(long)]
     arena: bool,
 
+    /// Custom path to ONNX Runtime shared library (when built with `--features load-dynamic`)
+    #[arg(long, env = "ORT_DYLIB_PATH")]
+    ort_lib: Option<PathBuf>,
+
     /// Custom model cache directory
     #[arg(long)]
     cache_dir: Option<PathBuf>,
@@ -76,6 +80,9 @@ impl EngineArgs {
             .with_cpu_arena(self.arena);
         if let Some(t) = self.threads {
             cfg = cfg.with_threads(t);
+        }
+        if let Some(lib) = &self.ort_lib {
+            cfg = cfg.with_ort_dylib(lib);
         }
         if let Some(dir) = &self.cache_dir {
             cfg = cfg.with_cache_dir(dir);
@@ -170,7 +177,7 @@ enum ModelAction {
     /// Pre-download and SHA256-verify models for a preset (built-in or models.toml)
     Download {
         #[command(flatten)]
-        engine: EngineArgs,
+        engine: Box<EngineArgs>,
     },
     /// Show built-in presets, custom models.toml entries, and cache directory
     List {

@@ -197,6 +197,8 @@ pub struct RuntimeConfig {
     pub inter_threads: usize,
     /// `false` saves ~30% peak RSS on dynamic-shape workloads; `true` maximizes throughput.
     pub enable_cpu_mem_arena: bool,
+    /// Optional path to `onnxruntime.dll` / `libonnxruntime.so` / `libonnxruntime.dylib` (used with `load-dynamic`).
+    pub ort_dylib_path: Option<PathBuf>,
     pub cache_dir: Option<PathBuf>,
     pub auto_download: bool,
     pub use_huggingface_mirror: bool,
@@ -213,6 +215,7 @@ impl Default for RuntimeConfig {
             intra_threads: cores.min(8),
             inter_threads: 1,
             enable_cpu_mem_arena: false,
+            ort_dylib_path: None,
             cache_dir: None,
             auto_download: true,
             use_huggingface_mirror: false,
@@ -271,6 +274,11 @@ impl OcrConfig {
 
     pub fn with_cpu_arena(mut self, enabled: bool) -> Self {
         self.runtime.enable_cpu_mem_arena = enabled;
+        self
+    }
+
+    pub fn with_ort_dylib(mut self, path: impl Into<PathBuf>) -> Self {
+        self.runtime.ort_dylib_path = Some(path.into());
         self
     }
 }

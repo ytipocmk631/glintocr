@@ -5,12 +5,16 @@ build-backend = "maturin"
 [project]
 name = "glintocr"
 version = "0.1.0"
-description = "Ultra-fast Rust OCR engine for PP-OCRv6 & PP-OCRv5 (drop-in replacement for OnnxOCR)"
+description = "Ultra-fast Rust OCR engine for PP-OCRv6 & PP-OCRv5 with zero-recompile CUDA/GPU support"
 requires-python = ">=3.8"
+dependencies = ["onnxruntime>=1.17"]
 classifiers = [
     "Programming Language :: Rust",
     "Programming Language :: Python :: Implementation :: CPython",
 ]
+
+[project.optional-dependencies]
+gpu = ["onnxruntime-gpu>=1.17"]
 
 [tool.maturin]
 module-name = "glintocr"

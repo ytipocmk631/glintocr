@@ -6,7 +6,16 @@ license.workspace = true
 description = "Ultra-fast zero-Python Rust OCR engine powered by PP-OCRv6 / PP-OCRv5 and ONNX Runtime"
 
 [features]
-default = []
+default = ["bundled"]
+bundled = ["ort/download-binaries", "ort/tls-rustls", "ort/copy-dylibs"]
+load-dynamic = [
+    "ort/load-dynamic",
+    "cuda",
+    "tensorrt",
+    "directml",
+    "openvino",
+    "coreml",
+]
 directml = ["ort/directml"]
 cuda = ["ort/cuda"]
 openvino = ["ort/openvino"]

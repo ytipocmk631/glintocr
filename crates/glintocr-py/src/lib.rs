@@ -488,17 +488,17 @@ impl PyOcrResult {
 }
 
 // ---------------------------------------------------------------------------
-// Main GlintOCR Engine class
+// Main OCR Engine class
 // ---------------------------------------------------------------------------
 
-#[pyclass(name = "GlintOCR")]
-struct PyGlintOCR {
+#[pyclass(name = "OCR")]
+struct PyOCR {
     pool: Arc<EnginePool>,
     preset: String,
 }
 
 #[pymethods]
-impl PyGlintOCR {
+impl PyOCR {
     #[new]
     #[pyo3(signature = (
         preset = "ppocrv6-small",
@@ -507,6 +507,7 @@ impl PyGlintOCR {
         threads = None,
         workers = 1,
         enable_cpu_mem_arena = false,
+        ort_lib = None,
         cache_dir = None,
         models_config = None,
         det_model = None,
@@ -517,12 +518,14 @@ impl PyGlintOCR {
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
+        py: Python<'_>,
         preset: &str,
         use_cls: bool,
         provider: &str,
         threads: Option<usize>,
         workers: usize,
         enable_cpu_mem_arena: bool,
+        ort_lib: Option<PathBuf>,
         cache_dir: Option<PathBuf>,
         models_config: Option<PathBuf>,
         det_model: Option<PathBuf>,
@@ -531,12 +534,14 @@ impl PyGlintOCR {
         dict_path: Option<PathBuf>,
         use_hf: bool,
     ) -> PyResult<Self> {
+        let resolved_ort_lib = ort_lib.or_else(|| detect_python_ort_dylib(py));
         let cfg = build_ocr_config(
             preset,
             use_cls,
             provider,
             threads,
             enable_cpu_mem_arena,
+            resolved_ort_lib,
             cache_dir,
             models_config,
             det_model,
@@ -638,7 +643,7 @@ impl PyGlintOCR {
 
     fn __repr__(&self) -> String {
         format!(
-            "GlintOCR(preset={:?}, workers={}, vocab_size={})",
+            "OCR(preset={:?}, workers={}, vocab_size={})",
             self.preset, self.pool.workers, self.pool.vocab_size
         )
     }
@@ -651,7 +656,7 @@ impl PyGlintOCR {
 type CacheKey = (String, bool);
 static ENGINE_CACHE: OnceLock<Mutex<HashMap<CacheKey, Arc<EnginePool>>>> = OnceLock::new();
 
-fn cached_pool(preset: &str, use_cls: bool) -> PyResult<Arc<EnginePool>> {
+fn cached_pool(py: Python<'_>, preset: &str, use_cls: bool) -> PyResult<Arc<EnginePool>> {
     let map_lock = ENGINE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = (preset.to_string(), use_cls);
 
@@ -664,8 +669,9 @@ fn cached_pool(preset: &str, use_cls: bool) -> PyResult<Arc<EnginePool>> {
         return Ok(existing);
     }
 
+    let ort_lib = detect_python_ort_dylib(py);
     let cfg = build_ocr_config(
-        preset, use_cls, "cpu", None, false, None, None, None, None, None, None, false,
+        preset, use_cls, "cpu", None, false, ort_lib, None, None, None, None, None, None, false,
     )?;
     let pool = Arc::new(EnginePool::new(cfg, 1)?);
     let mut guard = map_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -675,7 +681,7 @@ fn cached_pool(preset: &str, use_cls: bool) -> PyResult<Arc<EnginePool>> {
 /// One-liner OCR returning structured `OcrResult` (reuses a cached engine for `(preset, use_cls)`).
 #[pyfunction]
 #[pyo3(signature = (image, preset = "ppocrv6-small", mode = "para", use_cls = false, bgr = true))]
-fn ocr(
+fn read(
     py: Python<'_>,
     image: &Bound<'_, PyAny>,
     preset: &str,
@@ -685,7 +691,7 @@ fn ocr(
 ) -> PyResult<PyOcrResult> {
     let default_mode = parse_mode(mode)?;
     let input = extract_image_input(py, image, bgr)?;
-    let pool = cached_pool(preset, use_cls)?;
+    let pool = cached_pool(py, preset, use_cls)?;
     let inner = py.allow_threads(move || pool.run_input(input))?;
     Ok(PyOcrResult {
         inner,
@@ -704,7 +710,64 @@ fn read_text(
     use_cls: bool,
     bgr: bool,
 ) -> PyResult<String> {
-    Ok(ocr(py, image, preset, mode, use_cls, bgr)?.text())
+    Ok(read(py, image, preset, mode, use_cls, bgr)?.text())
+}
+
+// ---------------------------------------------------------------------------
+// Auto-detect Python `onnxruntime` / `onnxruntime-gpu` shared library
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "load-dynamic")]
+fn detect_python_ort_dylib(py: Python<'_>) -> Option<PathBuf> {
+    if std::env::var_os("ORT_DYLIB_PATH").is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    let ort_mod = py.import("onnxruntime").ok()?;
+    // Only preload CUDA/cuDNN DLLs when onnxruntime-gpu actually ships CUDA support.
+    let has_cuda_ep = ort_mod
+        .call_method0("get_available_providers")
+        .and_then(|v| v.extract::<Vec<String>>())
+        .is_ok_and(|eps| {
+            eps.iter()
+                .any(|p| p == "CUDAExecutionProvider" || p == "TensorrtExecutionProvider")
+        });
+    if has_cuda_ep && let Ok(preload) = ort_mod.getattr("preload_dlls") {
+        let _ = preload.call0();
+    }
+    let file_path: PathBuf = ort_mod.getattr("__file__").ok()?.extract().ok()?;
+    let capi_dir = file_path.parent()?.join("capi");
+
+    #[cfg(target_os = "windows")]
+    {
+        let dll = capi_dir.join("onnxruntime.dll");
+        if dll.exists() {
+            return Some(dll);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for entry in std::fs::read_dir(&capi_dir).ok()?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("libonnxruntime") && name.ends_with(".dylib") {
+                return Some(entry.path());
+            }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for entry in std::fs::read_dir(&capi_dir).ok()?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("libonnxruntime.so") {
+                return Some(entry.path());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(feature = "load-dynamic"))]
+fn detect_python_ort_dylib(_py: Python<'_>) -> Option<PathBuf> {
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -718,6 +781,7 @@ fn build_ocr_config(
     provider: &str,
     threads: Option<usize>,
     enable_cpu_mem_arena: bool,
+    ort_lib: Option<PathBuf>,
     cache_dir: Option<PathBuf>,
     models_config: Option<PathBuf>,
     det_model: Option<PathBuf>,
@@ -733,6 +797,9 @@ fn build_ocr_config(
         .with_cpu_arena(enable_cpu_mem_arena);
     if let Some(t) = threads {
         cfg = cfg.with_threads(t);
+    }
+    if let Some(lib) = ort_lib {
+        cfg = cfg.with_ort_dylib(lib);
     }
     if let Some(dir) = cache_dir {
         cfg = cfg.with_cache_dir(dir);
@@ -770,11 +837,11 @@ fn parse_mode(mode: &str) -> PyResult<LayoutMode> {
 
 #[pymodule]
 fn glintocr(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<PyGlintOCR>()?;
+    m.add_class::<PyOCR>()?;
     m.add_class::<PyOcrResult>()?;
     m.add_class::<PyTextLine>()?;
     m.add_class::<PyOcrTimings>()?;
-    m.add_function(wrap_pyfunction!(ocr, m)?)?;
+    m.add_function(wrap_pyfunction!(read, m)?)?;
     m.add_function(wrap_pyfunction!(read_text, m)?)?;
     Ok(())
 }

@@ -34,8 +34,12 @@
 
 ### 1. 编译 CLI 与 HTTP 服务
 ```bash
+# 方式 A（默认）：静态单文件内置 CPU 版 ONNX Runtime，拷走即跑
 cargo build --release --bin glintocr
-# 可选硬件加速 feature：--features directml / cuda / openvino / coreml / tensorrt
+
+# 方式 B：动态加载模式（约 5 MB，免重编译直接切换 CUDA / TensorRT / DirectML / OpenVINO）
+cargo build --release --bin glintocr --no-default-features --features load-dynamic
+./target/release/glintocr ocr benchmarks/samples/sign_zh.jpg --provider cuda --ort-lib /path/to/onnxruntime.dll
 ```
 
 ### 2. 命令行识别
@@ -78,20 +82,23 @@ API 端点：
 ./target/release/glintocr bench benchmarks/samples/sign_zh.jpg --preset ppocrv6-small --runs 20
 ```
 
-### 5. Python 高性能绑定（PyO3）
+### 5. Python 高性能绑定（PyO3，免重编译切换 CUDA/GPU）
 ```bash
 cd crates/glintocr-py && maturin develop --release
+# 默认自动复用环境里的 onnxruntime；想切 CUDA 只需 `pip install onnxruntime-gpu`，无需重编译 Rust！
 ```
 ```python
 from pathlib import Path
 import glintocr
 
-# 1. 一行流提取文本（内置引擎缓存）
+# 1. 一行流提取文本 / 结构化结果（内置引擎缓存）
 print(glintocr.read_text("benchmarks/samples/sign_zh.jpg", mode="para"))
+res = glintocr.read("benchmarks/samples/sign_zh.jpg")
 
 # 2. 强类型 OcrResult：自动兼容 str / Path / bytes / PIL.Image / OpenCV ndarray（零拷贝）
-engine = glintocr.GlintOCR(preset="ppocrv6-small", workers=2)
-res = engine(Path("benchmarks/samples/poster_ja.jpg"))
+ocr = glintocr.OCR("ppocrv6-small", workers=2)            # CPU
+# ocr = glintocr.OCR("ppocrv6-small", provider="cuda")    # 装完 onnxruntime-gpu 直接切 CUDA
+res = ocr(Path("benchmarks/samples/poster_ja.jpg"))
 print(res.as_text("line"))     # 一次推理，零重算瞬时切换 4 种排版
 print(res.as_text("layout"))
 for line in res:
@@ -99,10 +106,10 @@ for line in res:
 res.save_vis("benchmarks/samples/poster_ja.jpg", "vis.jpg")
 
 # 3. Rust 原生多 Worker 并行批处理（全程释放 GIL）
-batch = engine.batch(["benchmarks/samples/sign_zh.jpg", "benchmarks/samples/poster_ja.jpg"])
+batch = ocr.batch(["benchmarks/samples/sign_zh.jpg", "benchmarks/samples/poster_ja.jpg"])
 
 # 4. PaddleOCR / OnnxOCR 兼容输出格式
-compat = engine.ocr("benchmarks/samples/sign_zh.jpg")
+compat = ocr.ocr("benchmarks/samples/sign_zh.jpg")
 ```
 
 ---

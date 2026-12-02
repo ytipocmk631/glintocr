@@ -4,16 +4,67 @@ use ort::environment::Environment;
 use ort::ep::{self, ExecutionProviderDispatch};
 use ort::session::{Session, builder::GraphOptimizationLevel};
 use std::path::Path;
+#[cfg(feature = "load-dynamic")]
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use tracing::{info, warn};
 
 static ORT_ENV: OnceLock<Environment> = OnceLock::new();
 
-fn global_env() -> Result<&'static Environment> {
+#[cfg(feature = "load-dynamic")]
+const DEFAULT_ORT_DYLIB: &str = if cfg!(target_os = "windows") {
+    "onnxruntime.dll"
+} else if cfg!(target_os = "macos") {
+    "libonnxruntime.dylib"
+} else {
+    "libonnxruntime.so"
+};
+
+#[cfg(feature = "load-dynamic")]
+fn resolve_ort_dylib(runtime: &RuntimeConfig) -> PathBuf {
+    if let Some(p) = &runtime.ort_dylib_path {
+        return p.clone();
+    }
+    if let Ok(env_path) = std::env::var("ORT_DYLIB_PATH")
+        && !env_path.trim().is_empty()
+    {
+        return PathBuf::from(env_path);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(DEFAULT_ORT_DYLIB);
+        if sibling.exists() {
+            return sibling;
+        }
+    }
+    PathBuf::from(DEFAULT_ORT_DYLIB)
+}
+
+fn global_env(runtime: &RuntimeConfig) -> Result<&'static Environment> {
     if let Some(env) = ORT_ENV.get() {
         return Ok(env);
     }
-    let env = ort::init().with_name("glintocr").build()?;
+    #[cfg(feature = "load-dynamic")]
+    let env = {
+        let dylib = resolve_ort_dylib(runtime);
+        info!("Loading ONNX Runtime dynamically from {}", dylib.display());
+        ort::init_from(&dylib)
+            .map_err(|e| {
+                OcrError::Ort(format!(
+                    "Failed to load ONNX Runtime ({}): {e}",
+                    dylib.display()
+                ))
+            })?
+            .with_name("glintocr")
+            .build()?
+    };
+    #[cfg(not(feature = "load-dynamic"))]
+    let env = {
+        let _ = runtime;
+        ort::init().with_name("glintocr").build()?
+    };
+
     let _ = ORT_ENV.set(env);
     Ok(ORT_ENV.get().expect("ORT environment initialized"))
 }
@@ -25,7 +76,7 @@ pub fn build_session(model_path: &Path, runtime: &RuntimeConfig) -> Result<Sessi
     }
 
     let eps = build_execution_providers(runtime);
-    let session = Session::builder(global_env()?)?
+    let session = Session::builder(global_env(runtime)?)?
         .with_optimization_level(GraphOptimizationLevel::Level3)?
         .with_memory_pattern(false)?
         .with_intra_threads(runtime.intra_threads)?

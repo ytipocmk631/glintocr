@@ -29,8 +29,11 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Clippy (core & cli)
+      - name: Clippy (core & cli, bundled)
         run: cargo clippy --workspace --exclude glintocr-py --all-targets -- -D warnings
+
+      - name: Clippy (cli, load-dynamic)
+        run: cargo clippy -p glintocr-cli --no-default-features --features load-dynamic --all-targets -- -D warnings
 
       - name: Unit tests (core & cli)
         run: cargo test --workspace --exclude glintocr-py

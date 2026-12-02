@@ -3,14 +3,16 @@ name = "glintocr-py"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "High-performance PyO3 Python bindings for GlintOCR (drop-in replacement for OnnxOCR)"
+description = "High-performance PyO3 Python bindings for GlintOCR (dynamic ORT loading for zero-recompile CUDA/GPU)"
 
 [lib]
 name = "glintocr"
 crate-type = ["cdylib"]
 
 [features]
-default = []
+default = ["load-dynamic"]
+load-dynamic = ["glintocr-core/load-dynamic"]
+bundled = ["glintocr-core/bundled"]
 directml = ["glintocr-core/directml"]
 cuda = ["glintocr-core/cuda"]
 openvino = ["glintocr-core/openvino"]
@@ -18,7 +20,7 @@ coreml = ["glintocr-core/coreml"]
 tensorrt = ["glintocr-core/tensorrt"]
 
 [dependencies]
-glintocr-core = { path = "../glintocr-core" }
+glintocr-core = { path = "../glintocr-core", default-features = false }
 image.workspace = true
 pyo3.workspace = true
 rayon.workspace = true

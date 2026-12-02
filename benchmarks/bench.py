@@ -87,7 +87,7 @@ def bench_glint_py(
         return None
 
     t0 = time.perf_counter()
-    engine = glintocr.GlintOCR(
+    engine = glintocr.OCR(
         preset=preset, use_cls=False, threads=threads, enable_cpu_mem_arena=arena
     )
     init_ms = (time.perf_counter() - t0) * 1000.0
