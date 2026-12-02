@@ -5,6 +5,9 @@ from typing import Any, Iterator, Literal, Sequence, Union
 
 LayoutMode = Literal["raw", "line", "para", "layout"]
 Provider = Literal["cpu", "auto", "directml", "cuda", "openvino", "coreml", "tensorrt"]
+DetLimitType = Literal["max", "min"]
+CpuMemoryMode = Literal["balanced", "low", "default"]
+CudnnConvAlgoSearch = Literal["DEFAULT", "EXHAUSTIVE", "HEURISTIC"]
 PathLike = Union[str, os.PathLike[str]]
 # Supports file paths (str/Path), encoded bytes/bytearray/memoryview, HxWx3 uint8 numpy.ndarray, or PIL.Image.
 ImageInput = Union[PathLike, bytes, bytearray, memoryview, Any]
@@ -126,6 +129,16 @@ class OCR:
         cls_model: PathLike | None = None,
         dict_path: PathLike | None = None,
         use_hf: bool = False,
+        drop_score: float | None = None,
+        det_limit_type: DetLimitType | None = None,
+        det_limit_side_len: int | None = None,
+        det_use_dilation: bool | None = None,
+        det_mean: Sequence[float] | None = None,
+        det_std: Sequence[float] | None = None,
+        rec_batch_size: int | None = None,
+        cpu_memory_mode: CpuMemoryMode | None = None,
+        cudnn_conv_algo_search: CudnnConvAlgoSearch | None = None,
+        cudnn_conv_use_max_workspace: bool | None = None,
     ) -> None: ...
     def __call__(
         self,
@@ -134,6 +147,22 @@ class OCR:
         bgr: bool = True,
     ) -> OcrResult:
         """Run OCR on a path, bytes, numpy ndarray, or PIL.Image (releases GIL)."""
+        ...
+    def ocr_single_line(
+        self,
+        image: ImageInput,
+        bgr: bool = True,
+        rotate_tall: bool = True,
+    ) -> tuple[str, float]:
+        """Recognize a single pre-cropped text line directly, skipping detection/cls (releases GIL)."""
+        ...
+    def ocr_lines(
+        self,
+        images: Sequence[ImageInput],
+        bgr: bool = True,
+        rotate_tall: bool = True,
+    ) -> list[tuple[str, float]]:
+        """Recognize a batch of pre-cropped text lines directly, skipping detection/cls (releases GIL)."""
         ...
     def batch(
         self,
@@ -149,6 +178,9 @@ class OCR:
         bgr: bool = True,
     ) -> list[list[list[Any]]]:
         """Drop-in compatibility method returning classic PaddleOCR/OnnxOCR format."""
+        ...
+    def active_providers(self) -> dict[str, str]:
+        """Return the actual active ONNX Runtime execution provider for each loaded model."""
         ...
     @property
     def vocab_size(self) -> int: ...

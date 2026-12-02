@@ -265,10 +265,12 @@ pub fn resolve_cache_dir(runtime: &RuntimeConfig) -> PathBuf {
     if let Some(dir) = &runtime.cache_dir {
         return dir.clone();
     }
-    if let Ok(env_dir) = std::env::var("glintocr_CACHE_DIR")
-        && !env_dir.trim().is_empty()
-    {
-        return PathBuf::from(env_dir);
+    for key in ["GLINTOCR_CACHE_DIR", "glintocr_CACHE_DIR"] {
+        if let Ok(env_dir) = std::env::var(key)
+            && !env_dir.trim().is_empty()
+        {
+            return PathBuf::from(env_dir);
+        }
     }
     if let Some(proj) = ProjectDirs::from("io", "glintocr", "glintocr") {
         return proj.cache_dir().join("models");

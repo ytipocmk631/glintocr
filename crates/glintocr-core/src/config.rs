@@ -94,6 +94,69 @@ pub enum LimitType {
     Max,
 }
 
+impl std::str::FromStr for LimitType {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "min" => Ok(Self::Min),
+            "max" => Ok(Self::Max),
+            other => Err(format!("Unknown det_limit_type '{other}'. Valid: min, max")),
+        }
+    }
+}
+
+/// CPU memory & thread-spinning strategy for ONNX Runtime sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CpuMemoryMode {
+    /// CPU arena enabled, memory pattern disabled, spin-wait off, per-run arena shrinkage (`cpu:0`).
+    Balanced,
+    /// CPU arena disabled, memory pattern enabled, spin-wait off (lowest RSS for small CPU nodes).
+    Low,
+    /// CPU arena enabled with default spin-wait (maximum CPU throughput).
+    Default,
+}
+
+impl std::str::FromStr for CpuMemoryMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "balanced" => Ok(Self::Balanced),
+            "low" => Ok(Self::Low),
+            "default" => Ok(Self::Default),
+            other => Err(format!(
+                "Unknown cpu_memory_mode '{other}'. Valid: balanced, low, default"
+            )),
+        }
+    }
+}
+
+/// cuDNN convolution algorithm search strategy for CUDA Execution Provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum CudnnConvAlgoSearch {
+    Default,
+    Exhaustive,
+    Heuristic,
+}
+
+impl std::str::FromStr for CudnnConvAlgoSearch {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "DEFAULT" => Ok(Self::Default),
+            "EXHAUSTIVE" => Ok(Self::Exhaustive),
+            "HEURISTIC" => Ok(Self::Heuristic),
+            other => Err(format!(
+                "Unknown cudnn_conv_algo_search '{other}'. Valid: DEFAULT, EXHAUSTIVE, HEURISTIC"
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ScoreMode {
@@ -173,6 +236,9 @@ pub struct RecConfig {
     pub img_height: u32,
     pub img_width: u32,
     pub batch_size: usize,
+    /// Tracks whether `batch_size` was explicitly requested by the caller (prevents GPU default override).
+    #[serde(default)]
+    pub explicit_batch_size: bool,
     pub score_thresh: f32,
 }
 
@@ -184,6 +250,7 @@ impl Default for RecConfig {
             img_height: 48,
             img_width: 320,
             batch_size: 6,
+            explicit_batch_size: false,
             score_thresh: 0.5,
         }
     }
@@ -196,7 +263,17 @@ pub struct RuntimeConfig {
     pub intra_threads: usize,
     pub inter_threads: usize,
     /// `false` saves ~30% peak RSS on dynamic-shape workloads; `true` maximizes throughput.
+    /// Ignored when `cpu_memory_mode` is explicitly set.
     pub enable_cpu_mem_arena: bool,
+    /// Optional high-level CPU memory/spinning strategy (`balanced`, `low`, `default`).
+    #[serde(default)]
+    pub cpu_memory_mode: Option<CpuMemoryMode>,
+    /// Optional cuDNN convolution algorithm search strategy for CUDA EP.
+    #[serde(default)]
+    pub cudnn_conv_algo_search: Option<CudnnConvAlgoSearch>,
+    /// Optional cuDNN max workspace flag for CUDA EP.
+    #[serde(default)]
+    pub cudnn_conv_use_max_workspace: Option<bool>,
     /// Optional path to `onnxruntime.dll` / `libonnxruntime.so` / `libonnxruntime.dylib` (used with `load-dynamic`).
     pub ort_dylib_path: Option<PathBuf>,
     pub cache_dir: Option<PathBuf>,
@@ -215,6 +292,9 @@ impl Default for RuntimeConfig {
             intra_threads: cores.min(8),
             inter_threads: 1,
             enable_cpu_mem_arena: false,
+            cpu_memory_mode: None,
+            cudnn_conv_algo_search: None,
+            cudnn_conv_use_max_workspace: None,
             ort_dylib_path: None,
             cache_dir: None,
             auto_download: true,

@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 
 [features]
 default = ["load-dynamic"]
+abi3 = ["pyo3/abi3-py311"]
 load-dynamic = ["glintocr-core/load-dynamic"]
 bundled = ["glintocr-core/bundled"]
 directml = ["glintocr-core/directml"]

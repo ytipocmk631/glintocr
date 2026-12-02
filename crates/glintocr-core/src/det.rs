@@ -5,9 +5,8 @@ use crate::geometry::{
     unclip_rect,
 };
 use crate::image_ops::{dilate_2x2, resize_rgb_fast, write_bgr_chw_normalized};
-use crate::session::build_session;
+use crate::session::{ManagedSession, build_managed_session};
 use image::RgbImage;
-use ort::session::Session;
 use ort::value::Tensor;
 use std::path::Path;
 use std::time::Instant;
@@ -20,14 +19,32 @@ pub struct DetOutput {
 }
 
 pub struct TextDetector {
-    session: Session,
+    session: ManagedSession,
     cfg: DetConfig,
+    max_side_len: u32,
 }
 
 impl TextDetector {
     pub fn new(model_path: &Path, cfg: DetConfig, runtime: &RuntimeConfig) -> Result<Self> {
-        let session = build_session(model_path, runtime)?;
-        Ok(Self { session, cfg })
+        Self::new_with_max_side(model_path, cfg, runtime, 2000)
+    }
+
+    pub fn new_with_max_side(
+        model_path: &Path,
+        cfg: DetConfig,
+        runtime: &RuntimeConfig,
+        max_side_len: u32,
+    ) -> Result<Self> {
+        let session = build_managed_session(model_path, runtime)?;
+        Ok(Self {
+            session,
+            cfg,
+            max_side_len,
+        })
+    }
+
+    pub fn active_provider(&self) -> &'static str {
+        self.session.active_provider()
     }
 
     pub fn detect(&mut self, img: &RgbImage) -> Result<DetOutput> {
@@ -75,33 +92,51 @@ impl TextDetector {
     }
 
     fn compute_resize_dims(&self, w: u32, h: u32) -> (u32, u32) {
-        let limit = self.cfg.limit_side_len as f32;
-        let ratio = match self.cfg.limit_type {
-            LimitType::Max => {
-                let max_side = w.max(h) as f32;
-                if max_side > limit {
-                    limit / max_side
-                } else {
-                    1.0
-                }
-            }
-            LimitType::Min => {
-                let min_side = w.min(h) as f32;
-                if min_side < limit {
-                    limit / min_side
-                } else {
-                    1.0
-                }
-            }
-        };
-
-        let mut resize_w = ((w as f32 * ratio) as u32).max(32);
-        let mut resize_h = ((h as f32 * ratio) as u32).max(32);
-
-        resize_w = (((resize_w as f32 / 32.0).round() as u32) * 32).max(32);
-        resize_h = (((resize_h as f32 / 32.0).round() as u32) * 32).max(32);
-        (resize_w, resize_h)
+        compute_resize_dims_for(&self.cfg, w, h, self.max_side_len)
     }
+}
+
+pub(crate) fn compute_resize_dims_for(
+    cfg: &DetConfig,
+    w: u32,
+    h: u32,
+    max_side_len: u32,
+) -> (u32, u32) {
+    let limit = cfg.limit_side_len as f32;
+    let cap = max_side_len.max(2000);
+    let mut cap_enforced = false;
+
+    let ratio = match cfg.limit_type {
+        LimitType::Max => {
+            let max_side = w.max(h) as f32;
+            if max_side > limit {
+                limit / max_side
+            } else {
+                1.0
+            }
+        }
+        LimitType::Min => {
+            let min_side = w.min(h).max(1) as f32;
+            let max_side = w.max(h).max(1) as f32;
+            if min_side < limit {
+                cap_enforced = true;
+                (limit / min_side).min(cap as f32 / max_side)
+            } else {
+                1.0
+            }
+        }
+    };
+
+    let mut resize_w = (((w as f32 * ratio) / 32.0).round() as u32 * 32).max(32);
+    let mut resize_h = (((h as f32 * ratio) / 32.0).round() as u32 * 32).max(32);
+
+    if cap_enforced {
+        let cap_aligned = (cap / 32).max(1) * 32;
+        resize_w = resize_w.min(cap_aligned);
+        resize_h = resize_h.min(cap_aligned);
+    }
+
+    (resize_w, resize_h)
 }
 
 fn postprocess_db(
@@ -173,4 +208,56 @@ fn hypot(a: [f32; 2], b: [f32; 2]) -> f32 {
     let dx = a[0] - b[0];
     let dy = a[1] - b[1];
     (dx * dx + dy * dy).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_limit_min_caps_extreme_aspect_ratio_strip() {
+        let cfg = DetConfig {
+            limit_type: LimitType::Min,
+            limit_side_len: 736,
+            ..Default::default()
+        };
+
+        // 1181x38 strip would previously explode to 22880x736 (OOM risk).
+        let (w, h) = compute_resize_dims_for(&cfg, 1181, 38, 2000);
+        assert!(w <= 2000 && h <= 2000, "got {w}x{h}");
+        assert_eq!(w % 32, 0);
+        assert_eq!(h % 32, 0);
+        assert_eq!((w, h), (1984, 64));
+
+        // 170x54 small ROI is also bounded under max_side_len cap.
+        let (w2, h2) = compute_resize_dims_for(&cfg, 170, 54, 2000);
+        assert!(w2 <= 2000 && h2 <= 2000, "got {w2}x{h2}");
+        assert_eq!(w2 % 32, 0);
+        assert_eq!(h2 % 32, 0);
+
+        // Normal image keeps standard LimitType::Min upscaling.
+        let (w3, h3) = compute_resize_dims_for(&cfg, 640, 480, 2000);
+        assert_eq!((w3, h3), (992, 736));
+    }
+
+    #[test]
+    fn test_limit_max_downscales_only_above_limit() {
+        let cfg = DetConfig {
+            limit_type: LimitType::Max,
+            limit_side_len: 960,
+            ..Default::default()
+        };
+
+        // Large image scales down to <= 960.
+        let (w, h) = compute_resize_dims_for(&cfg, 1920, 1080, 2000);
+        assert_eq!((w, h), (960, 544));
+
+        // Small ROI is NOT upscaled under LimitType::Max.
+        let (w2, h2) = compute_resize_dims_for(&cfg, 170, 54, 2000);
+        assert_eq!((w2, h2), (160, 64));
+
+        // Wide strip scales down cleanly without OOM.
+        let (w3, h3) = compute_resize_dims_for(&cfg, 1181, 38, 2000);
+        assert_eq!((w3, h3), (960, 32));
+    }
 }

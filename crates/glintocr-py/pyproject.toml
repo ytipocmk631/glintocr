@@ -19,4 +19,4 @@ gpu = ["onnxruntime-gpu>=1.17"]
 [tool.maturin]
 module-name = "glintocr"
 features = ["pyo3/extension-module"]
-include = ["glintocr.pyi"]
+include = [{ path = "glintocr.pyi", format = "sdist" }]

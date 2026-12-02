@@ -11,8 +11,9 @@ pub mod rec;
 pub mod session;
 
 pub use config::{
-    ClsConfig, ClsModelKind, DetConfig, ExecutionProvider, LimitType, ModelPreset, OcrConfig,
-    OcrResult, OcrTimings, Quad, RecConfig, RuntimeConfig, ScoreMode, TextLine,
+    ClsConfig, ClsModelKind, CpuMemoryMode, CudnnConvAlgoSearch, DetConfig, ExecutionProvider,
+    LimitType, ModelPreset, OcrConfig, OcrResult, OcrTimings, Quad, RecConfig, RuntimeConfig,
+    ScoreMode, TextLine,
 };
 pub use error::{OcrError, Result};
 pub use image_ops::draw_ocr_boxes;

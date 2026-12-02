@@ -1,9 +1,8 @@
 use crate::config::{ClsConfig, ClsModelKind, RuntimeConfig};
 use crate::error::Result;
 use crate::image_ops::{resize_rgb_fast, write_bgr_chw_normalized};
-use crate::session::{build_session, detect_input_hw};
+use crate::session::{ManagedSession, build_managed_session, detect_input_hw};
 use image::{RgbImage, imageops};
-use ort::session::Session;
 use ort::value::Tensor;
 use std::path::Path;
 use std::time::Instant;
@@ -15,7 +14,7 @@ pub struct ClsResult {
 }
 
 pub struct TextClassifier {
-    session: Session,
+    session: ManagedSession,
     cfg: ClsConfig,
     img_h: u32,
     img_w: u32,
@@ -24,12 +23,12 @@ pub struct TextClassifier {
 
 impl TextClassifier {
     pub fn new(model_path: &Path, cfg: ClsConfig, runtime: &RuntimeConfig) -> Result<Self> {
-        let session = build_session(model_path, runtime)?;
+        let session = build_managed_session(model_path, runtime)?;
         let (default_h, default_w) = match cfg.kind {
             ClsModelKind::MobileV2 => (48, 192),
             ClsModelKind::PpLcNet => (80, 160),
         };
-        let (det_h, det_w) = detect_input_hw(&session);
+        let (det_h, det_w) = detect_input_hw(session.session());
         let img_h = det_h.unwrap_or(default_h);
         let img_w = det_w.unwrap_or(default_w);
         // Classic 48x192 mobile_v2.0 cls needs center-cropping on long lines; 80x160 PP-LCNet expects full lines.
@@ -46,6 +45,10 @@ impl TextClassifier {
             img_w,
             crop_long_lines,
         })
+    }
+
+    pub fn active_provider(&self) -> &'static str {
+        self.session.active_provider()
     }
 
     /// Classify orientation (`0` or `180`) for each crop and rotate 180-degree lines in place.

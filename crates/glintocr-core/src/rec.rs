@@ -1,9 +1,10 @@
-use crate::config::{ExecutionProvider, RecConfig, RuntimeConfig};
+use crate::config::{RecConfig, RuntimeConfig};
 use crate::error::{OcrError, Result};
 use crate::image_ops::{resize_rgb_fast, write_bgr_chw_normalized};
-use crate::session::{build_session, detect_input_hw, read_embedded_characters};
+use crate::session::{
+    ManagedSession, build_managed_session, detect_input_hw, read_embedded_characters,
+};
 use image::RgbImage;
-use ort::session::Session;
 use ort::value::Tensor;
 use rayon::prelude::*;
 use std::fs;
@@ -21,9 +22,10 @@ pub struct RecOutput {
 }
 
 pub struct TextRecognizer {
-    session: Session,
+    session: ManagedSession,
     cfg: RecConfig,
-    /// Fixed-shape batching + width bucketing avoids cuDNN's 1-slot shape-cache thrashing on GPU.
+    /// Small-bucket batch sizing + width bucketing avoids cuDNN shape-cache thrashing on GPU
+    /// without wasting compute padding 1~4 single-line requests up to 16.
     gpu_mode: bool,
     /// CTC vocabulary: index 0 = "blank", 1..=N = model chars, N+1 = " ".
     vocab: Vec<String>,
@@ -31,8 +33,8 @@ pub struct TextRecognizer {
 
 impl TextRecognizer {
     pub fn new(model_path: &Path, mut cfg: RecConfig, runtime: &RuntimeConfig) -> Result<Self> {
-        let session = build_session(model_path, runtime)?;
-        if let (Some(h), _) = detect_input_hw(&session)
+        let session = build_managed_session(model_path, runtime)?;
+        if let (Some(h), _) = detect_input_hw(session.session())
             && h != cfg.img_height
         {
             info!(
@@ -42,18 +44,16 @@ impl TextRecognizer {
             cfg.img_height = h;
         }
         let gpu_mode = matches!(
-            runtime.provider,
-            ExecutionProvider::Cuda
-                | ExecutionProvider::TensorRt
-                | ExecutionProvider::DirectMl
-                | ExecutionProvider::Auto
+            session.active_provider(),
+            "CUDAExecutionProvider" | "TensorrtExecutionProvider" | "DmlExecutionProvider"
         );
-        if gpu_mode && cfg.batch_size == RecConfig::default().batch_size {
+        if gpu_mode && !cfg.explicit_batch_size && cfg.batch_size == RecConfig::default().batch_size
+        {
             cfg.batch_size = GPU_DEFAULT_BATCH_SIZE;
         }
         let raw_chars = if let Some(dict_path) = &cfg.dict_path {
             load_dictionary_file(dict_path)?
-        } else if let Some(embedded) = read_embedded_characters(&session) {
+        } else if let Some(embedded) = read_embedded_characters(session.session()) {
             embedded
         } else {
             return Err(OcrError::MissingDictionary);
@@ -70,6 +70,10 @@ impl TextRecognizer {
             gpu_mode,
             vocab,
         })
+    }
+
+    pub fn active_provider(&self) -> &'static str {
+        self.session.active_provider()
     }
 
     pub fn vocab_size(&self) -> usize {
@@ -110,12 +114,15 @@ impl TextRecognizer {
                 .fold(base_wh_ratio, f32::max);
             let raw_w = ((img_h as f32 * max_wh_ratio) as u32).max(1);
             let target_w = if self.gpu_mode {
-                let bucket = self.cfg.img_width.max(320);
-                raw_w.div_ceil(bucket) * bucket
+                gpu_bucket_width(raw_w, self.cfg.img_width)
             } else {
                 raw_w
             };
-            let infer_bs = if self.gpu_mode { batch_size } else { bs };
+            let infer_bs = if self.gpu_mode {
+                gpu_bucket_batch_size(bs, batch_size)
+            } else {
+                bs
+            };
             let w_usize = target_w as usize;
             let single_elems = 3 * h_usize * w_usize;
 
@@ -176,6 +183,12 @@ fn aspect_ratio(img: &RgbImage) -> f32 {
 }
 
 fn preprocess_crop(crop: &RgbImage, img_h: u32, target_w: u32, dst: &mut [f32]) -> Result<()> {
+    if crop.width() == 0 || crop.height() == 0 {
+        return Err(OcrError::InvalidImageDimensions {
+            width: crop.width(),
+            height: crop.height(),
+        });
+    }
     let resized_w = ((img_h as f32 * aspect_ratio(crop)).ceil() as u32).clamp(1, target_w);
     let resized = resize_rgb_fast(crop, resized_w, img_h)?;
     write_bgr_chw_normalized(&resized, [0.5; 3], [0.5; 3], target_w as usize, dst);
@@ -250,9 +263,65 @@ fn fast_argmax_f32(slice: &[f32]) -> (usize, f32) {
     (best_idx, best_val)
 }
 
+#[inline]
+pub(crate) fn gpu_bucket_batch_size(bs: usize, max_batch_size: usize) -> usize {
+    let bucket = if bs <= 1 {
+        1
+    } else if bs <= 4 {
+        4
+    } else if bs <= 8 {
+        8
+    } else {
+        max_batch_size
+    };
+    bucket.min(max_batch_size).max(bs)
+}
+
+#[inline]
+pub(crate) fn gpu_bucket_width(raw_w: u32, base_w: u32) -> u32 {
+    let bucket = base_w.max(320);
+    raw_w.div_ceil(bucket) * bucket
+}
+
 fn load_dictionary_file(path: &Path) -> Result<Vec<String>> {
     Ok(fs::read_to_string(path)?
         .lines()
         .map(|l| l.trim_end_matches('\r').to_string())
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_gpu_rec_small_batch_bucketing() {
+        // Default GPU batch size (16)
+        assert_eq!(gpu_bucket_batch_size(1, 16), 1);
+        assert_eq!(gpu_bucket_batch_size(2, 16), 4);
+        assert_eq!(gpu_bucket_batch_size(4, 16), 4);
+        assert_eq!(gpu_bucket_batch_size(5, 16), 8);
+        assert_eq!(gpu_bucket_batch_size(8, 16), 8);
+        assert_eq!(gpu_bucket_batch_size(9, 16), 16);
+        assert_eq!(gpu_bucket_batch_size(16, 16), 16);
+
+        // Explicit user rec_batch_size = 6 is never exceeded
+        assert_eq!(gpu_bucket_batch_size(1, 6), 1);
+        assert_eq!(gpu_bucket_batch_size(3, 6), 4);
+        assert_eq!(gpu_bucket_batch_size(5, 6), 6);
+        assert_eq!(gpu_bucket_batch_size(6, 6), 6);
+
+        // Explicit user rec_batch_size = 32
+        assert_eq!(gpu_bucket_batch_size(1, 32), 1);
+        assert_eq!(gpu_bucket_batch_size(9, 32), 32);
+    }
+
+    #[test]
+    fn test_gpu_rec_width_bucketing() {
+        assert_eq!(gpu_bucket_width(120, 320), 320);
+        assert_eq!(gpu_bucket_width(320, 320), 320);
+        assert_eq!(gpu_bucket_width(321, 320), 640);
+        assert_eq!(gpu_bucket_width(640, 320), 640);
+        assert_eq!(gpu_bucket_width(641, 320), 960);
+    }
 }
