@@ -32,84 +32,87 @@
 
 ## 快速开始
 
-### 1. 编译 CLI 与 HTTP 服务
+### 1. 安装 CLI
 ```bash
-# 方式 A（默认）：静态单文件内置 CPU 版 ONNX Runtime，拷走即跑
-cargo build --release --bin glintocr
+# 方式 A（默认）：静态单文件内置 CPU 版 ONNX Runtime，装好即可直接运行 `glintocr`
+cargo install --path crates/glintocr-cli
 
-# 方式 B：动态加载模式（约 5 MB，免重编译直接切换 CUDA / TensorRT / DirectML / OpenVINO）
-cargo build --release --bin glintocr --no-default-features --features load-dynamic
-./target/release/glintocr ocr benchmarks/samples/sign_zh.jpg --provider cuda --ort-lib /path/to/onnxruntime.dll
+# 方式 B：动态加载版（约 5 MB，运行时免重编译切换 CUDA / TensorRT / DirectML / OpenVINO）
+cargo install --path crates/glintocr-cli --no-default-features --features load-dynamic
 ```
 
-### 2. 命令行识别
+### 2. 命令行识别（首次运行自动下载并 SHA256 校验模型）
 ```bash
-# 默认 PP-OCRv6-small（50 种语言统一模型）
-./target/release/glintocr ocr benchmarks/samples/sign_zh.jpg
+# 默认使用 PP-OCRv6-small（50 种语言统一模型）
+glintocr ocr image.jpg
 
-# 极速边缘档 + 可视化画框
-./target/release/glintocr ocr benchmarks/samples/sign_zh.jpg --preset ppocrv6-tiny --vis out.jpg
+# 极速边缘档 + 导出画框可视化图
+glintocr ocr image.jpg --preset ppocrv6-tiny --vis out.jpg
 
 # 4 种智能排版输出：raw / line / para / layout
-./target/release/glintocr ocr benchmarks/samples/poster_ja.jpg --format text --mode line
-./target/release/glintocr ocr benchmarks/samples/poster_ja.jpg --format text --mode layout
+glintocr ocr doc.png --format text --mode para
+glintocr ocr doc.png --format text --mode layout
 
-# 开启 0/180° 方向分类器 / 开启极速 Arena 模式 / 输出 JSON
-./target/release/glintocr ocr benchmarks/samples/sign_zh.jpg --cls --arena --format json
+# 开启 0/180° 方向分类 / 极速 Arena 模式 / JSON 输出
+glintocr ocr image.jpg --cls --arena --format json
 
-# 直接挂载自定义本地 ONNX 模型（ocr / serve / bench 通用）
-./target/release/glintocr ocr image.jpg --det-model my_det.onnx --rec-model my_rec.onnx --dict my_dict.txt
+# 动态加载模式下零重编译启用 CUDA
+glintocr ocr image.jpg --provider cuda --ort-lib /path/to/onnxruntime.dll
+
+# 直接挂载本地微调/量化 ONNX 模型（ocr / serve / bench 通用）
+glintocr ocr image.jpg --det-model det.onnx --rec-model rec.onnx --dict dict.txt
 
 # 通过 models.toml 注册私有或多语种模型（模板见 models.example.toml）
-./target/release/glintocr ocr image.jpg --models-config models.example.toml --preset ppocrv5-korean
+glintocr ocr image.jpg --models-config models.toml --preset ppocrv5-korean
 ```
 
-### 3. 启动高并发 HTTP API 服务 + 浏览器 Web Playground
+### 3. 启动高并发 HTTP 服务 + 浏览器 Web Playground
 ```bash
-./target/release/glintocr serve --host 127.0.0.1 --port 5005 --workers 2 --preset ppocrv6-small
+glintocr serve --host 127.0.0.1 --port 5005 --workers 2
 ```
-打开 `http://127.0.0.1:5005/` 即可拖拽或 `Ctrl+V` 粘贴图片实时画框识别并切换排版模式。
+打开 `http://127.0.0.1:5005/` 即可拖拽或 `Ctrl+V` 粘贴截图实时识别并切换排版模式。
 
 API 端点：
 - `GET /health`：服务状态、当前模型与 Worker 数
-- `POST /ocr?mode=para`：支持 `multipart/form-data`（`image=@file.jpg`）和 `application/json`（`{"image": "<base64>", "mode": "para"}`）
+- `POST /ocr?mode=para`：支持 `multipart/form-data`（`image=@image.jpg`）和 `application/json`（`{"image": "<base64>", "mode": "para"}`）
 - `POST /ocr/batch`：多图并发批量识别（`{"images": ["<b64_1>", "<b64_2>"], "mode": "line"}`）
 
-### 4. 模型管理与微基准测试
+### 4. 模型管理与测速
 ```bash
-./target/release/glintocr models list
-./target/release/glintocr models download --preset ppocrv6-medium --cls
-./target/release/glintocr bench benchmarks/samples/sign_zh.jpg --preset ppocrv6-small --runs 20
+glintocr models list
+glintocr models download --preset ppocrv6-medium --cls
+glintocr bench image.jpg --preset ppocrv6-small --runs 20
 ```
 
-### 5. Python 高性能绑定（PyO3，免重编译切换 CUDA/GPU）
+### 5. Python 绑定（PyO3，免重编译切换 CUDA/GPU）
 ```bash
-cd crates/glintocr-py && maturin develop --release
-# 默认自动复用环境里的 onnxruntime；想切 CUDA 只需 `pip install onnxruntime-gpu`，无需重编译 Rust！
+pip install maturin
+maturin develop --release -m crates/glintocr-py/Cargo.toml
+# 默认复用环境里的 onnxruntime；想切 CUDA 只需 `pip install onnxruntime-gpu`，无需重编译 Rust
 ```
 ```python
 from pathlib import Path
 import glintocr
 
 # 1. 一行流提取文本 / 结构化结果（内置引擎缓存）
-print(glintocr.read_text("benchmarks/samples/sign_zh.jpg", mode="para"))
-res = glintocr.read("benchmarks/samples/sign_zh.jpg")
+print(glintocr.read_text("image.jpg", mode="para"))
+res = glintocr.read("image.jpg")
 
 # 2. 强类型 OcrResult：自动兼容 str / Path / bytes / PIL.Image / OpenCV ndarray（零拷贝）
 ocr = glintocr.OCR("ppocrv6-small", workers=2)            # CPU
 # ocr = glintocr.OCR("ppocrv6-small", provider="cuda")    # 装完 onnxruntime-gpu 直接切 CUDA
-res = ocr(Path("benchmarks/samples/poster_ja.jpg"))
+res = ocr(Path("doc.png"))
 print(res.as_text("line"))     # 一次推理，零重算瞬时切换 4 种排版
 print(res.as_text("layout"))
 for line in res:
     print(line.text, line.score, line.rect)
-res.save_vis("benchmarks/samples/poster_ja.jpg", "vis.jpg")
+res.save_vis("doc.png", "vis.jpg")
 
 # 3. Rust 原生多 Worker 并行批处理（全程释放 GIL）
-batch = ocr.batch(["benchmarks/samples/sign_zh.jpg", "benchmarks/samples/poster_ja.jpg"])
+batch = ocr.batch(["a.jpg", "b.jpg"])
 
 # 4. PaddleOCR / OnnxOCR 兼容输出格式
-compat = ocr.ocr("benchmarks/samples/sign_zh.jpg")
+compat = ocr.ocr("image.jpg")
 ```
 
 ---
